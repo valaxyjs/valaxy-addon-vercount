@@ -16,6 +16,7 @@ A <a href="https://vercount.one/">Vercount</a> API based counting plugin for <a 
 - 📊 Statistics through POST requests, supporting mobile devices and various browsers, with high accuracy
 - 🔒 Use of JSON callbacks to avoid CSRF attacks
 - 🔄 Automatically synchronizes all Busuanzi data
+- 🧩 Optional WebRTC online presence in a separate, tree-shakable composable
 
 ## Installing this Plugin
 
@@ -50,6 +51,26 @@ const { page, site } = useAddonVercount()
   <span>Site visitors: {{ site.uv }}</span>
 </template>
 ```
+
+### Online visitors (optional)
+
+Online presence uses WebRTC and lives in a separate composable, so pages that only need `pv` / `uv` do not bundle PeerJS or uuid.
+
+```vue
+<script lang="ts" setup>
+import { useAddonVercount, useAddonVercountOnline } from 'valaxy-addon-vercount'
+
+const { page, site } = useAddonVercount()
+useAddonVercountOnline()
+</script>
+
+<template>
+  <span>Online on this page: {{ page.online }}</span>
+  <span>Online on this site: {{ site.online }}</span>
+</template>
+```
+
+`useAddonVercountOnline()` updates the same `page.online` / `site.online` refs. In 0.0.x this was enabled implicitly by `useAddonVercount()`; from 0.1.0 add the second call if you display online counts.
 
 ## Configuration / Options
 

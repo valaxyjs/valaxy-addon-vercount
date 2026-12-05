@@ -1,29 +1,28 @@
-import { onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { effectScope, onMounted, watch } from 'vue'
+import type { EffectScope } from 'vue'
+import { useRoute } from 'vue-router'
 import { isClient } from '@vueuse/core'
-import type { Page, Site } from '../types'
-import { Oneline } from '../helpers/oneline'
 import { useAddonVercountConfig } from './options'
+import { useVercountState } from './state'
+
+let driverScope: EffectScope | undefined
 
 export function useAddonVercount() {
   const vercountOptions = useAddonVercountConfig()
   const { placeholder, api, baseUrl } = vercountOptions.value
-
-  const page = ref<Page>({ pv: placeholder, uv: placeholder, online: placeholder })
-  const site = ref<Site>({ pv: placeholder, uv: placeholder, online: placeholder })
-
-  let pageOnelineInstance: Oneline
-  let siteOnelineInstance: Oneline
+  const state = useVercountState(placeholder)
 
   if (!isClient)
-    return { page, site }
+    return { page: state.page, site: state.site }
 
-  const router = useRouter()
+  const route = useRoute()
 
   const defaultUrl = 'https://events.vercount.one/api/v2/log?jsonpCallback=VisitorCountCallback'
   const cnUrl = 'https://cn.vercount.one/api/v2/log?jsonpCallback=VisitorCountCallback'
 
   const url = api === 'cn' ? cnUrl : api || defaultUrl
+
+  const pageUrl = () => (baseUrl ?? window.location.origin) + route.fullPath
 
   const fetchVisitorCount = (href: string) => {
     fetch(url, {
@@ -39,51 +38,33 @@ export function useAddonVercount() {
       })
       .then((response) => {
         const data = response.data
-        page.value.pv = data.page_pv
-        page.value.uv = data.page_uv
+        state.page.value.pv = data.page_pv
+        state.page.value.uv = data.page_uv
 
-        site.value.pv = data.site_pv
-        site.value.uv = data.site_uv
+        state.site.value.pv = data.site_pv
+        state.site.value.uv = data.site_uv
       }).catch ((error) => {
         console.error('Error fetching visitor count:', error)
       })
   }
 
-  const setupOnelineListener = (href: string) => {
-    pageOnelineInstance = new Oneline(href)
-    pageOnelineInstance.on('OnelineUpdate', (e) => {
-      page.value.online = e.detail.count
+  const startDriver = () => {
+    // 只启动一次，之后的调用方共享同一个计数副作用
+    if (driverScope)
+      return
+
+    fetchVisitorCount(pageUrl())
+
+    // 独立 scope：不受首个调用方组件生命周期影响，路由变化只计数一次
+    driverScope = effectScope(true)
+    driverScope.run(() => {
+      watch(() => pageUrl(), (next) => {
+        fetchVisitorCount(next)
+      })
     })
-
-    siteOnelineInstance = new Oneline(baseUrl!)
-    siteOnelineInstance.on('OnelineUpdate', (e) => {
-      site.value.online = e.detail.count
-    })
   }
 
-  const removeOnelineListener = () => {
-    pageOnelineInstance?.destroy()
-    siteOnelineInstance?.destroy()
-  }
+  onMounted(startDriver)
 
-  const handleVisitorCountAndListener = (href: string) => {
-    fetchVisitorCount(href)
-    setupOnelineListener(href)
-  }
-
-  router.beforeEach((to) => {
-    const completeUrl = baseUrl + to.fullPath
-    handleVisitorCountAndListener(completeUrl)
-  })
-
-  onMounted(() => {
-    const currentUrl = window.location.href
-    handleVisitorCountAndListener(currentUrl)
-  })
-
-  onUnmounted(() => {
-    removeOnelineListener()
-  })
-
-  return { page, site }
+  return { page: state.page, site: state.site }
 }
