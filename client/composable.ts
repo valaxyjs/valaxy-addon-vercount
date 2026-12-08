@@ -1,29 +1,48 @@
-import { onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { effectScope, onMounted, ref, watch } from 'vue'
+import type { EffectScope, Ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { isClient } from '@vueuse/core'
 import type { Page, Site } from '../types'
 import { Oneline } from '../helpers/oneline'
 import { useAddonVercountConfig } from './options'
 
+interface VercountState {
+  page: Ref<Page>
+  site: Ref<Site>
+}
+
+let sharedState: VercountState | undefined
+let driverScope: EffectScope | undefined
+let pageOnelineInstance: Oneline | undefined
+let siteOnelineInstance: Oneline | undefined
+
+function createState(placeholder: number | string | undefined): VercountState {
+  return {
+    page: ref<Page>({ pv: placeholder, uv: placeholder, online: placeholder }),
+    site: ref<Site>({ pv: placeholder, uv: placeholder, online: placeholder }),
+  }
+}
+
 export function useAddonVercount() {
   const vercountOptions = useAddonVercountConfig()
   const { placeholder, api, baseUrl } = vercountOptions.value
 
-  const page = ref<Page>({ pv: placeholder, uv: placeholder, online: placeholder })
-  const site = ref<Site>({ pv: placeholder, uv: placeholder, online: placeholder })
-
-  let pageOnelineInstance: Oneline
-  let siteOnelineInstance: Oneline
-
-  if (!isClient)
+  if (!isClient) {
+    const { page, site } = createState(placeholder)
     return { page, site }
+  }
 
-  const router = useRouter()
+  // 所有调用方共享同一份状态和同一个计数副作用
+  const state = sharedState ??= createState(placeholder)
+
+  const route = useRoute()
 
   const defaultUrl = 'https://events.vercount.one/api/v2/log?jsonpCallback=VisitorCountCallback'
   const cnUrl = 'https://cn.vercount.one/api/v2/log?jsonpCallback=VisitorCountCallback'
 
   const url = api === 'cn' ? cnUrl : api || defaultUrl
+
+  const pageUrl = () => (baseUrl ?? window.location.origin) + route.fullPath
 
   const fetchVisitorCount = (href: string) => {
     fetch(url, {
@@ -39,51 +58,54 @@ export function useAddonVercount() {
       })
       .then((response) => {
         const data = response.data
-        page.value.pv = data.page_pv
-        page.value.uv = data.page_uv
+        state.page.value.pv = data.page_pv
+        state.page.value.uv = data.page_uv
 
-        site.value.pv = data.site_pv
-        site.value.uv = data.site_uv
+        state.site.value.pv = data.site_pv
+        state.site.value.uv = data.site_uv
       }).catch ((error) => {
         console.error('Error fetching visitor count:', error)
       })
   }
 
-  const setupOnelineListener = (href: string) => {
+  const setupPageOnelineListener = (href: string) => {
+    pageOnelineInstance?.destroy()
     pageOnelineInstance = new Oneline(href)
     pageOnelineInstance.on('OnelineUpdate', (e) => {
-      page.value.online = e.detail.count
-    })
-
-    siteOnelineInstance = new Oneline(baseUrl!)
-    siteOnelineInstance.on('OnelineUpdate', (e) => {
-      site.value.online = e.detail.count
+      state.page.value.online = e.detail.count
     })
   }
 
-  const removeOnelineListener = () => {
-    pageOnelineInstance?.destroy()
+  const setupSiteOnelineListener = () => {
     siteOnelineInstance?.destroy()
+    siteOnelineInstance = new Oneline(baseUrl ?? window.location.origin)
+    siteOnelineInstance.on('OnelineUpdate', (e) => {
+      state.site.value.online = e.detail.count
+    })
   }
 
-  const handleVisitorCountAndListener = (href: string) => {
+  const startDriver = () => {
+    // 只启动一次，之后的调用方共享同一个计数副作用
+    if (driverScope)
+      return
+
+    setupSiteOnelineListener()
+
+    const href = pageUrl()
+    setupPageOnelineListener(href)
     fetchVisitorCount(href)
-    setupOnelineListener(href)
+
+    // 独立 scope：不受首个调用方组件生命周期影响，路由变化只计数一次
+    driverScope = effectScope(true)
+    driverScope.run(() => {
+      watch(() => pageUrl(), (next) => {
+        fetchVisitorCount(next)
+        setupPageOnelineListener(next)
+      })
+    })
   }
 
-  router.beforeEach((to) => {
-    const completeUrl = baseUrl + to.fullPath
-    handleVisitorCountAndListener(completeUrl)
-  })
+  onMounted(startDriver)
 
-  onMounted(() => {
-    const currentUrl = window.location.href
-    handleVisitorCountAndListener(currentUrl)
-  })
-
-  onUnmounted(() => {
-    removeOnelineListener()
-  })
-
-  return { page, site }
+  return { page: state.page, site: state.site }
 }
